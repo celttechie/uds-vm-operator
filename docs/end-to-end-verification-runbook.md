@@ -94,7 +94,7 @@ Verify unit tests pass with race detection:
 ```bash
 make test
 ```
-*Expected: 49/49 Go unit tests passed.*
+*Expected: 55/55 Go unit tests passed.*
 
 ---
 
@@ -373,20 +373,31 @@ Validate that the operator is actively publishing continuous ATO telemetry and s
 ### 1. Port-Forward Operator Metrics Port
 In a background or separate terminal:
 ```bash
-kubectl port-forward -n uds-system deployment/uds-vm-operator 8080:8080
+kubectl port-forward -n uds-system deployment/uds-vm-operator 8080:8080 8081:8081
 ```
 
-### 2. Scrape Live Prometheus Metrics
+### 2. Query Operator Readiness & SLO Telemetry (`uds-vmctl status`)
+```bash
+make operator-status
+# Or machine-readable JSON:
+./bin/uds-vmctl status --json
+```
+
+### 3. Scrape Live Prometheus Metrics
 ```bash
 curl -s http://localhost:8080/metrics | grep uds_vm_
 ```
 
 ### Expected Metrics Sample:
 ```text
-# Continuous ATO compliance gauge (1 = verified)
+# Continuous ATO compliance gauge (1 = verified) & cumulative pass/fail counters
 uds_vm_compliance_verified{control="AC-3",namespace="default",vm="tactical-sensor-vm"} 1
 uds_vm_compliance_verified{control="SC-7",namespace="default",vm="tactical-sensor-vm"} 1
 uds_vm_compliance_verified{control="SI-7",namespace="default",vm="tactical-sensor-vm"} 1
+uds_vm_compliance_checks_total{control="SI-7",outcome="pass"} 2
+
+# Cryptographic checksum verification outcomes (SI-7)
+uds_vm_checksum_verifications_total{outcome="verified",source_type="upload"} 2
 
 # Filesystem overhead ratio (+6% math verification)
 uds_vm_storage_overhead_ratio{namespace="default",vm="tactical-sensor-vm"} 1.06
@@ -394,8 +405,9 @@ uds_vm_storage_overhead_ratio{namespace="default",vm="tactical-sensor-vm"} 1.06
 # Active lifecycle phase gauge
 uds_vm_phase_status{namespace="default",phase="Ready",vm="tactical-sensor-vm"} 1
 
-# Controller loop count
+# Controller loop count & reconciliation latency histogram
 uds_vm_reconcile_total{status="success"} 4
+uds_vm_reconcile_duration_seconds_count{result="success"} 4
 ```
 
 ---
@@ -439,5 +451,6 @@ kubectl get udsvmpool,udsvm -n default
 | **Fleet Inventory** | `./bin/uds-vmctl inventory` |
 | **Power Control** | `./bin/uds-vmctl power [start\|stop\|restart] <vm-name>` |
 | **Validate cATO (Lula)** | `make lula-validate` |
+| **Operator Status & SLOs** | `make operator-status` (or `./bin/uds-vmctl status --json`) |
 | **Scrape Telemetry** | `curl -s http://localhost:8080/metrics \| grep uds_vm_` |
 | **Clean Slate Reset** | `kubectl delete udsvmpool,udsvm --all -A && kubectl delete vm,dv,pvc --all -n default` |
