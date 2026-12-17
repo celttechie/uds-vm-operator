@@ -124,4 +124,8 @@ Detailed architectural specifications, CRD schemas, and decisions are maintained
 - **Full-Stack Security Audit & Remediation (`v0.6.0-sec`, [Security Audit Report](docs/security-audit-and-remediation.md)):**
   - Eliminated all 10 `HIGH` Go dependency CVEs (`golang.org/x/net`, `x/oauth2`, `x/text`) and 2 `HIGH` `musl` container CVEs by migrating `Dockerfile` to `gcr.io/distroless/static:nonroot` (`USER 65532:65532`).
   - Hardened `manifests/operator/deployment.yaml` with pod/container `securityContext` (`runAsNonRoot: true`, `seccompProfile: RuntimeDefault`), verified `0` `HIGH`/`CRITICAL` CVEs via Trivy, verified live Windows STIG registry/account policies via `qemu-ga`, and verified 4/4 `satisfied` NIST 800-53 controls via `make lula-validate`.
+- **Platform Telemetry, SLO CLI & Go Architecture Documentation (PR #17, PR #19):**
+  - Aligned `Makefile`, `zarf.yaml`, `cmd/uds-vmctl`, and runbooks to `v0.6.0-sec` (PR #17).
+  - Exposed custom Prometheus telemetry metrics via `controller-runtime/pkg/metrics`: `uds_vm_reconcile_duration_seconds`, `uds_vm_compliance_checks_total`, and `uds_vm_checksum_verifications_total`, plus `Pending`/`IntegrityError` phase gauges.
+  - Added `uds-vmctl status` (alias `telemetry`) and `make operator-status` for live readiness and reconciliation SLO reporting, documented the Go Controller Architecture in `README.md`, and bumped Go `1.27.5` and `golang.org/x/net v0.64.0` to maintain `0` `HIGH`/`CRITICAL` Trivy findings (55/55 Go unit tests passing with `-race`).
 
