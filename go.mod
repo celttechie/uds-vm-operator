@@ -1,6 +1,6 @@
 module github.com/celttechie/uds-vm-operator
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/go-logr/logr v1.4.1
