@@ -43,6 +43,34 @@ var (
 		[]string{"status"},
 	)
 
+	// ReconcileDurationSeconds tracks reconciliation latency in seconds by outcome (success, error).
+	ReconcileDurationSeconds = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "uds_vm_reconcile_duration_seconds",
+			Help:    "Duration of UDSVirtualMachine compliance reconciliation loops in seconds",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0},
+		},
+		[]string{"result"},
+	)
+
+	// ComplianceChecksTotal tracks cumulative NIST 800-53 compliance evaluation outcomes (pass/fail) per control.
+	ComplianceChecksTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "uds_vm_compliance_checks_total",
+			Help: "Total number of NIST 800-53 compliance evaluations by control and outcome (pass, fail)",
+		},
+		[]string{"control", "outcome"},
+	)
+
+	// ChecksumVerificationsTotal tracks cryptographic disk checksum verification outcomes by source type.
+	ChecksumVerificationsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "uds_vm_checksum_verifications_total",
+			Help: "Total number of disk image checksum verification evaluations by source_type and outcome (verified, failed, pending)",
+		},
+		[]string{"source_type", "outcome"},
+	)
+
 	// PoolReplicas tracks replica counts by state for UDSVirtualMachinePool fleets.
 	PoolReplicas = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -59,32 +87,55 @@ func init() {
 		StorageOverheadRatio,
 		PhaseStatus,
 		ReconcileTotal,
+		ReconcileDurationSeconds,
+		ComplianceChecksTotal,
+		ChecksumVerificationsTotal,
 		PoolReplicas,
 	)
 }
 
-// RecordComplianceMetrics updates Prometheus gauges reflecting live compliance state for a VM.
+// RecordComplianceMetrics updates Prometheus gauges and pass/fail counters reflecting live compliance state for a VM.
 func RecordComplianceMetrics(name, namespace string, checksumVerified, zeroTrust, cloudInitHardened bool, isWindows bool) {
-	setGauge := func(control string, verified bool) {
+	recordControl := func(control string, verified bool) {
 		val := 0.0
+		outcome := "fail"
 		if verified {
 			val = 1.0
+			outcome = "pass"
 		}
 		ComplianceVerified.WithLabelValues(name, namespace, control).Set(val)
+		ComplianceChecksTotal.WithLabelValues(control, outcome).Inc()
 	}
 
-	setGauge("SI-7", checksumVerified)
-	setGauge("SC-7", zeroTrust)
-	setGauge("AC-3", cloudInitHardened)
+	recordControl("SI-7", checksumVerified)
+	recordControl("SC-7", zeroTrust)
+	recordControl("AC-3", cloudInitHardened)
 	if isWindows {
 		// Windows Sysprep & Credential automation
-		setGauge("IA-5", true)
+		recordControl("IA-5", true)
 	}
+}
+
+// RecordChecksumVerification increments the checksum verification outcome counter.
+// Valid outcomes are "verified", "failed", and "pending".
+func RecordChecksumVerification(sourceType, outcome string) {
+	if sourceType == "" {
+		sourceType = "upload"
+	}
+	ChecksumVerificationsTotal.WithLabelValues(sourceType, outcome).Inc()
+}
+
+// RecordReconcileDuration records the elapsed reconciliation duration in seconds.
+func RecordReconcileDuration(result string, durationSeconds float64) {
+	if durationSeconds < 0 {
+		durationSeconds = 0
+	}
+	ReconcileDurationSeconds.WithLabelValues(result).Observe(durationSeconds)
 }
 
 // RecordPhaseMetrics updates the phase status gauge so only the current phase is 1.
 func RecordPhaseMetrics(name, namespace, currentPhase string) {
-	phases := []string{"WaitingForUpload", "Provisioning", "Ready", "Failed"}
+	phases := []string{"Pending", "WaitingForUpload", "Provisioning", "Ready", "IntegrityError", "Failed"}
 	for _, p := range phases {
 		val := 0.0
 		if p == currentPhase {
