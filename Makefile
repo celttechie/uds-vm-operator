@@ -1,4 +1,4 @@
-.PHONY: all build build-operator build-cli build-image test clean zarf-package lula-validate
+.PHONY: all build build-operator build-cli build-image test clean zarf-package lula-validate operator-status
 
 VERSION ?= v0.6.0-sec
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
@@ -33,6 +33,12 @@ zarf-package:
 	zarf package create . --confirm --skip-sbom
 
 zarf-build: build-image zarf-package
+
+METRICS_URL ?= http://127.0.0.1:8080/metrics
+HEALTH_URL ?= http://127.0.0.1:8081/readyz
+
+operator-status: build-cli
+	./bin/uds-vmctl status --metrics-url $(METRICS_URL) --health-url $(HEALTH_URL)
 
 clean:
 	rm -rf bin/ *.tar.zst /tmp/zarf-* compliance/assessment-results.yaml

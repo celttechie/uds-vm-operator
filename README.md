@@ -1,6 +1,6 @@
 # UDS Virtual Machine Operator (`uds-vm-operator`)
 
-[![Go Unit Tests](https://img.shields.io/badge/go%20tests-49%2F49%20passed-brightgreen.svg)](pkg/controller/reconciler_test.go)
+[![Go Unit Tests](https://img.shields.io/badge/go%20tests-55%2F55%20passed-brightgreen.svg)](pkg/controller/reconciler_test.go)
 [![Lula OSCAL](https://img.shields.io/badge/Lula%20OSCAL-100%25%20Satisfied%20(cATO)-brightgreen.svg)](compliance/oscal-component.yaml)
 [![Zarf Package](https://img.shields.io/badge/zarf-v0.85%2B%20air--gap-blue.svg)](zarf.yaml)
 [![Compliance](https://img.shields.io/badge/NIST%20800--53-SC--7%20%7C%20AC--3%20%7C%20SI--7%20%7C%20IA--5-blue.svg)](compliance/oscal-component.yaml)
@@ -41,7 +41,7 @@ flowchart TD
 
     subgraph Stage2["Phase 2: Production Conversion (Go / controller-runtime)"]
         E[pkg/apis/uds/v1alpha1] --> F[pkg/controller/reconciler.go]
-        F -->|1:1 Parity Unit Tests| G["go test: 49/49 Passing (-race)"]
+        F -->|1:1 Parity Unit Tests| G["go test: 55/55 Passing (-race)"]
         G --> H[cmd/uds-vm-operator/main.go & cmd/uds-vmctl]
         H --> I[bin/uds-vm-operator & bin/uds-vmctl]
     end
@@ -61,8 +61,29 @@ flowchart TD
    - Preserved in `archive/prototype-kopf/` with 10 passing `pytest` unit tests for historical reference.
 2. **Stage 2 — Production Go Controller & CLI (`pkg/` and `cmd/`):**
    - Transferred 1:1 into Go using `controller-runtime` and `client-go`.
-   - Verified with 49 Go unit tests across controller, pool reconciler, CLI, API types, and CLI subcommands running with data race detection (`-race`).
+   - Verified with 55 Go unit tests across controller, pool reconciler, metrics, CLI, API types, and CLI subcommands running with data race detection (`-race`).
    - Executed live controller takeover (`reconciledBy: "kopf-python"` $\rightarrow$ `reconciledBy: "controller-go"`) with zero VM downtime.
+
+### Go Controller Architecture
+
+The production operator is built on Go and [`sigs.k8s.io/controller-runtime`](https://github.com/kubernetes-sigs/controller-runtime), organized into three focused layers:
+
+| Layer | Package / Entrypoint | Responsibilities |
+| :--- | :--- | :--- |
+| **CRD API Types** | [`pkg/apis/uds/v1alpha1/types.go`](pkg/apis/uds/v1alpha1/types.go) | Defines `UDSVirtualMachine` (`udsvm`) and `UDSVirtualMachinePool` (`udsvmpool`) schemas (`Spec`, `DiskSpec`, `SecurityProfileSpec`, `WindowsProfileSpec`, `DataDiskSpec`, `ComplianceStatus`, and standard `metav1.Condition` status fields) plus `DeepCopy` and scheme registration. |
+| **Reconcilers & Metrics** | [`pkg/controller/reconciler.go`](pkg/controller/reconciler.go), [`pool_reconciler.go`](pkg/controller/pool_reconciler.go), [`metrics.go`](pkg/controller/metrics.go) | Level-triggered controllers that reconcile child resources (`NetworkPolicy`, Cloud-Init/Sysprep `Secret`, CDI `DataVolume`, secondary `PersistentVolumeClaim`s, and KubeVirt `VirtualMachine`), compute deterministic status/conditions, and publish custom Prometheus metrics to `controller-runtime`'s global registry. |
+| **Manager & CLI** | [`cmd/uds-vm-operator/main.go`](cmd/uds-vm-operator/main.go), [`cmd/uds-vmctl/main.go`](cmd/uds-vmctl/main.go) | Wires the `controller-runtime` Manager (`:8080/metrics`, `:8081/healthz`, `:8081/readyz`, optional `--leader-elect`) and provides the `uds-vmctl` operational CLI (`prep`, `power`, `inventory`, `status`). |
+
+**Reconcile Loop (`UDSVirtualMachine`):**
+1. Fetch the `UDSVirtualMachine` instance (returning cleanly on `NotFound`) and start the latency timer (`uds_vm_reconcile_duration_seconds`).
+2. Reconcile **NIST SC-7** Zero-Trust `NetworkPolicy` (`<name>-netpol`) and **NIST AC-3 / IA-5** hardened Cloud-Init / Windows Sysprep `Secret` (`<name>-cloudinit`, plus dynamic admin credentials for Windows).
+3. Reconcile the **NIST SI-7** CDI `DataVolume` (`<name>-dv`) with `+6%` filesystem overhead padding (or `DataSource` clone) and any secondary `dataDisks[]` PVCs (`Retain` omits `OwnerReferences`).
+4. Reconcile the KubeVirt `VirtualMachine` workload spec (Linux `virtio` or Windows UEFI SecureBoot/TPM/Hyper-V/VirtIO profiles).
+5. Evaluate observed `DataVolume` phase and `ChecksumError` conditions, emit Prometheus telemetry (`ComplianceVerified`, `ComplianceChecksTotal`, `ChecksumVerificationsTotal`, `PhaseStatus`, `StorageOverheadRatio`, `ReconcileTotal`), and update `.status` with `retry.RetryOnConflict`.
+
+**Verification Workflow (`go test` & `envtest`):**
+- **Fast unit & reconciler tests (`make test`):** Runs `go test -v -race ./...` using `controller-runtime`'s `fake.Client` to verify pure resource builders, full reconcile state transitions (`WaitingForUpload` $\rightarrow$ `Ready` / `IntegrityError`), pool rolling updates, Prometheus metric registration/values, and CLI behavior with zero cluster dependency.
+- **API-server CRD validation (`envtest`):** Because all CRD manifests live in [`manifests/crd/`](manifests/crd/) and schemes register via `udsv1alpha1.AddToScheme`, controllers can be validated against a local `kube-apiserver` + `etcd` using `sigs.k8s.io/controller-runtime/pkg/envtest` (`CRDDirectoryPaths: []string{"manifests/crd"}`) with `setup-envtest` (`KUBEBUILDER_ASSETS`) to exercise OpenAPI schema validation and status subresource updates without a full KubeVirt cluster.
 
 ### Architecture Decision Records (ADRs)
 
@@ -133,7 +154,7 @@ python3 archive/prototype-kopf/vm_prep.py --image /path/to/tactical-sensor.raw -
 | **Binary Footprint** | Python runtime + pip dependencies (~150MB) | Single static binary (`bin/uds-vm-operator`, ~55MB) |
 | **Memory Footprint** | ~75 MiB RSS | ~28 MiB RSS |
 | **Startup / Reconcile Latency** | ~1.5s cold start | < 20ms startup |
-| **Unit Test Execution** | `pytest`: 10 tests in ~0.74s (archived) | `go test`: 49 tests in **~1.1s** (`-race`) |
+| **Unit Test Execution** | `pytest`: 10 tests in ~0.74s (archived) | `go test`: 55 tests in **~1.2s** (`-race`) |
 | **Concurrency / Worker Model** | Asyncio threadpool + periodic timer | Goroutine event loop with client cache & informer |
 | **CRD Status Field** | `reconciledBy: "kopf-python"` | `reconciledBy: "controller-go"` |
 
@@ -220,6 +241,21 @@ $ ./bin/uds-vmctl power restart tactical-sensor-vm
 UDSVirtualMachine default/tactical-sensor-vm restart initiated (runStrategy: Always)
 ```
 
+### 4. Operator Health & SLO Telemetry Status
+Queries the operator readiness probe (`:8081/readyz`) and Prometheus metrics (`:8080/metrics`) to summarize reconciliation success SLOs, latency (avg/p95), NIST 800-53 compliance pass/fail counts, and checksum verification outcomes:
+```console
+$ ./bin/uds-vmctl status --metrics-url http://127.0.0.1:8080/metrics --health-url http://127.0.0.1:8081/readyz
+==================================================================
+       UDS VM OPERATOR RECONCILIATION STATUS & SLO TELEMETRY      
+==================================================================
+Readiness Probe:     ready (HTTP 200) (http://127.0.0.1:8081/readyz)
+Metrics Endpoint:    http://127.0.0.1:8080/metrics
+Reconcile Totals:    42 success / 0 error (100.00% success, SLO >= 99.0%: PASS)
+Reconcile Latency:   42 samples | avg 4.15 ms | p95 9.80 ms
+==================================================================
+```
+Pass `--json` for machine-readable output or run `make operator-status`.
+
 ---
 
 ## 9. Defense Unicorns Zarf Air-Gap Packaging
@@ -272,13 +308,16 @@ sc-7       | satisfied
 
 ## 11. Prometheus Observability & Grafana Dashboard
 
-The operator exposes real-time compliance posture, storage overhead efficiency, and fleet metrics on `:8080/metrics`:
+The operator exposes real-time compliance posture, reconciliation latency, checksum integrity outcomes, storage overhead efficiency, and fleet metrics on `:8080/metrics` via `sigs.k8s.io/controller-runtime/pkg/metrics`:
 
-- `uds_vm_compliance_verified{vm="...", control="SI-7|SC-7|AC-3|IA-5"}`: Continuous ATO compliance status gauge (1 = verified).
-- `uds_vm_storage_overhead_ratio`: Ratio of allocated PVC capacity vs virtual disk size (`~1.06`).
-- `uds_vm_phase_status{phase="..."}`: High-cardinality status gauge for active VM lifecycle phase.
-- `uds_vm_reconcile_total{status="..."}`: Total successful and errored reconciliation iterations.
-- `uds_vm_pool_replicas{pool="...", state="desired|active|ready|updated|outdated"}`: Real-time fleet replica counts for `UDSVirtualMachinePool`.
+- `uds_vm_compliance_verified{vm="...", namespace="...", control="SI-7|SC-7|AC-3|IA-5"}`: Continuous ATO compliance status gauge (`1` = verified, `0` = non-compliant).
+- `uds_vm_compliance_checks_total{control="SI-7|SC-7|AC-3|IA-5", outcome="pass|fail"}`: Cumulative NIST 800-53 compliance evaluation pass/fail counts.
+- `uds_vm_checksum_verifications_total{source_type="upload|http|dataSource", outcome="verified|failed|pending"}`: Cryptographic disk image checksum verification outcomes (NIST SI-7).
+- `uds_vm_reconcile_duration_seconds{result="success|error"}`: Histogram of `UDSVirtualMachine` compliance reconciliation latency in seconds.
+- `uds_vm_reconcile_total{status="success|error"}`: Total successful and errored reconciliation iterations.
+- `uds_vm_storage_overhead_ratio{vm="...", namespace="..."}`: Ratio of allocated PVC capacity vs virtual disk size (`~1.06`).
+- `uds_vm_phase_status{vm="...", namespace="...", phase="Pending|WaitingForUpload|Provisioning|Ready|IntegrityError|Failed"}`: Lifecycle phase status gauge (`1` for active phase, `0` otherwise).
+- `uds_vm_pool_replicas{pool="...", namespace="...", state="desired|active|ready|updated|outdated"}`: Real-time fleet replica counts for `UDSVirtualMachinePool`.
 
 A production-ready declarative dashboard is provided in [`dashboards/uds-vm-overview.json`](dashboards/uds-vm-overview.json).
 
@@ -290,7 +329,7 @@ A production-ready declarative dashboard is provided in [`dashboards/uds-vm-over
 # Compile both the controller and CLI with embedded git commit & version metadata:
 make build
 
-# Run full project unit test suite (49 tests across controller, pool reconciler, CLI, API types) with data-race detection:
+# Run full project unit test suite (55 tests across controller, pool reconciler, metrics, CLI, API types) with data-race detection:
 make test
 
 # Run live Defense Unicorns Lula OSCAL compliance validation:

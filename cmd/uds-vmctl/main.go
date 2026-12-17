@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -37,6 +39,7 @@ declarative power state management, and real-time inventory queries.`,
 	rootCmd.AddCommand(newPrepCmd())
 	rootCmd.AddCommand(newPowerCmd())
 	rootCmd.AddCommand(newInventoryCmd())
+	rootCmd.AddCommand(newStatusCmd())
 	rootCmd.AddCommand(newVersionCmd())
 
 	if err := rootCmd.Execute(); err != nil {
@@ -166,6 +169,46 @@ func newInventoryCmd() *cobra.Command {
 			return cli.ListInventory(ctx, kubeconfig, namespace)
 		},
 	}
+
+	return cmd
+}
+
+func newStatusCmd() *cobra.Command {
+	var (
+		metricsURL string
+		healthURL  string
+		timeout    time.Duration
+		jsonOutput bool
+	)
+
+	cmd := &cobra.Command{
+		Use:     "status",
+		Aliases: []string{"telemetry"},
+		Short:   "Query operator readiness, reconciliation status, and SLO telemetry",
+		Long: `Queries the uds-vm-operator readiness probe (/readyz) and Prometheus /metrics endpoint
+to report reconciliation success rate, latency (avg/p95), NIST 800-53 compliance pass/fail counts,
+and cryptographic checksum verification outcomes.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			httpClient := &http.Client{Timeout: timeout}
+			telemetry, err := cli.FetchOperatorTelemetry(cmd.Context(), httpClient, healthURL, metricsURL)
+			if err != nil {
+				return err
+			}
+
+			if jsonOutput {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(telemetry)
+			}
+
+			return cli.FormatOperatorTelemetry(cmd.OutOrStdout(), telemetry)
+		},
+	}
+
+	cmd.Flags().StringVar(&metricsURL, "metrics-url", cli.DefaultMetricsURL, "Operator Prometheus metrics endpoint URL")
+	cmd.Flags().StringVar(&healthURL, "health-url", cli.DefaultHealthURL, "Operator readiness probe endpoint URL")
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "HTTP request timeout for telemetry queries")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output telemetry summary in JSON format")
 
 	return cmd
 }

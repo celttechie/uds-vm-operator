@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/celttechie/uds-vm-operator/pkg/cli"
 )
 
 func TestNewVersionCmd(t *testing.T) {
@@ -56,5 +61,42 @@ func TestNewInventoryCmd_Help(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "inventory") {
 		t.Errorf("expected help output to mention 'inventory', got: %s", buf.String())
+	}
+}
+
+func TestNewStatusCmd_JSONExecution(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/readyz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		case "/metrics":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`uds_vm_reconcile_total{status="success"} 12` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cmd := newStatusCmd()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{
+		"--health-url", srv.URL + "/readyz",
+		"--metrics-url", srv.URL + "/metrics",
+		"--json",
+	})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error executing status command: %v", err)
+	}
+
+	var got cli.OperatorTelemetry
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("failed to decode JSON output: %v\nraw: %s", err, buf.String())
+	}
+	if !got.Healthy || got.ReconcileSuccess != 12 {
+		t.Errorf("unexpected status JSON: %+v", got)
 	}
 }

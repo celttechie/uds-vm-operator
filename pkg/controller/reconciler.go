@@ -1033,9 +1033,14 @@ type Reconciler struct {
 
 // Reconcile performs the level-triggered reconciliation loop for UDSVirtualMachine.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	start := time.Now()
 	res, err := r.reconcileVM(ctx, req)
+	elapsed := time.Since(start).Seconds()
 	if err != nil {
 		ReconcileTotal.WithLabelValues("error").Inc()
+		RecordReconcileDuration("error", elapsed)
+	} else {
+		RecordReconcileDuration("success", elapsed)
 	}
 	return res, err
 }
@@ -1220,6 +1225,15 @@ func (r *Reconciler) reconcileVM(ctx context.Context, req reconcile.Request) (re
 		newStatus.Compliance.ZeroTrustIsolated,
 		newStatus.Compliance.CloudInitHardened,
 		udsvm.Spec.OSType == "windows")
+
+	checksumOutcome := "pending"
+	if newStatus.Phase == "IntegrityError" {
+		checksumOutcome = "failed"
+	} else if newStatus.Compliance.ChecksumVerified {
+		checksumOutcome = "verified"
+	}
+	RecordChecksumVerification(udsvm.Spec.Disk.SourceType, checksumOutcome)
+
 	RecordPhaseMetrics(udsvm.Name, udsvm.Namespace, newStatus.Phase)
 	if allocatedQty, qtyErr := resource.ParseQuantity(newStatus.CalculatedPVCSize); qtyErr == nil {
 		RecordStorageMetrics(udsvm.Name, udsvm.Namespace, udsvm.Spec.Disk.VirtualSizeBytes, allocatedQty.Value())
